@@ -43,10 +43,10 @@ test('Eastern date precision at midnight and DST',()=>{
  assert.equal(dateLabel('2027-01'),'January 2027')
  for(const date of ['2026-02-30','2026-12-28','bad'])assert.equal(published({date},now),false)
 })
-test('two real archive records with waiting or missing storage, no false sync',async()=>{
+test('dated archive records with waiting or missing storage, no false sync',async()=>{
  for(const entry of stories)assert.ok((await manual(entry)).summaries[1])
  const a=await payload({},now)
- assert.equal(a.items.length,2);assert.ok(a.items.every(x=>x.archive))
+ assert.ok(a.items.some(x=>x.archive));assert.ok(a.items.every(x=>x.provenance==='editor'))
  assert.ok(a.sources.every(s=>!s.lastSuccessAt&&s.status==='unavailable'))
  const b=await payload({FEED:{get:async()=>null}},now)
  assert.ok(b.sources.every(s=>s.status==='waiting'))

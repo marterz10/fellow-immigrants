@@ -4,10 +4,10 @@ import {day, validDay, links, published} from '../public/core.js'
 import {tag} from '../public/topics.js'
 
 const agencies=['u-s-citizenship-and-immigration-services','executive-office-for-immigration-review']
-function federalURL(byAgency){
- const p=new URLSearchParams({order:'newest',per_page:'10'})
+function federalURL(byAgency,term='immigration'){
+ const p=new URLSearchParams({order:'newest',per_page:term==='immigration'?'10':'8'})
  if(byAgency)for(const a of agencies)p.append('conditions[agencies][]',a)
- else p.append('conditions[term]','immigration')
+ else p.append('conditions[term]',term)
  for(const name of 'document_number title abstract type publication_date html_url agencies effective_on comments_close_on'.split(' '))p.append('fields[]',name)
  return links.fr+'api/v1/documents.json?'+p
 }
@@ -15,7 +15,12 @@ export const jobs=[
  {key:'agencies',pub:'Federal Register',url:federalURL(true),type:'json',limit:180000},
  {key:'uscis',pub:'USCIS',url:'https://www.uscis.gov/news/rss-feed/59144',type:'xml',limit:260000},
  {key:'terms',pub:'Federal Register',url:federalURL(false),type:'json',limit:180000},
- {key:'state',pub:'U.S. Department of State',url:links.state,type:'html',limit:440000}
+ {key:'state',pub:'U.S. Department of State',url:links.state,type:'html',limit:440000},
+ {key:'eoir',pub:'EOIR',url:links.eoir,type:'html',limit:210000},
+ ...[['asylum','I-589',['asylum','asylumgeneral','asylumwork']],['work','I-765',['work','extensions','workrenew','premium','opt']],
+     ['residence','I-485',['green','adjust','renew']],['employment','H-1B',['h1b','registration','perm','h4']]]
+ .map(([key,form,topics])=>({key,form,topics,term:'"'+form+'"',pub:'Federal Register',type:'json',limit:160000,
+   url:federalURL(false,'"'+form+'"'),minutes:120}))
 ]
 export class Problem extends Error {
  constructor(code,extra={}){super(code);this.code=code;Object.assign(this,extra)}
@@ -68,33 +73,45 @@ export async function federal(raw,job,now){
  const data=JSON.parse(raw),a=job.key==='agencies'
  check(Array.isArray(data?.results)&&data.results.length<=10&&Number.isInteger(data.count)&&data.count>=data.results.length)
  check(a?/Citizenship and Immigration Services/i.test(data.description)&&/Executive Office for Immigration Review/i.test(data.description):
- /matching ['"]immigration['"]/i.test(data.description))
+ job.term?data.description==="Documents matching '"+job.term+"'":/matching ['"]immigration['"]/i.test(data.description))
  if(!data.results.length){check(data.count===0);return {items:[],empty:true}}
  const items=[],today=day(now)
  let recognized=0,future=false
  for(const d of data.results){
   const title=plain(d?.title),body=plain(d?.abstract),date=d?.publication_date,doc=d?.document_number
   const url=safe(d?.html_url,['www.federalregister.gov'])
-  if(!validDay(date)||!url||!/^20\d\d-\d{3,6}$/.test(doc)||!title||title.length>650||!Array.isArray(d.agencies)||
+  if(!validDay(date)||!url||!/^(?:C\d*-)?20\d\d-\d{3,6}$/.test(doc)||!title||title.length>650||!Array.isArray(d.agencies)||
     !new URL(url).pathname.startsWith('/documents/'+date.replaceAll('-','/')+'/'+doc+'/')||d.public_inspection===true)continue
   const agency=d.agencies.some(x=>agencies.includes(x?.slug))
   if(a&&!agency)continue
-  const kind=/\bcorrection\b/i.test(title)?'correction':({'Notice':'notice','Proposed Rule':'proposal','Rule':'rule','Presidential Document':'announcement'})[d.type]
+  const kind=/^C\d*-/.test(doc)||/\bcorrection\b/i.test(title)?'correction':({'Notice':'notice','Proposed Rule':'proposal','Rule':'rule','Presidential Document':'announcement'})[d.type]
   if(!kind||typeof kind!=='string')continue
   recognized++
   if(date>today){future=true;continue}
-  if(!agency&&!/\b(immigration|nonimmigrant|immigrant|asylum|visas?|refugee|naturalization|temporary protected status|employment authorization|h-?[12][ab]|labor certification|permanent resident|alien relative)\b/i.test(title+' '+body))continue
+  if(!job.term&&!agency&&!/\b(immigration|nonimmigrant|immigrant|asylum|visas?|refugee|naturalization|temporary protected status|employment authorization|h-?[12][ab]|labor certification|permanent resident|alien relative)\b/i.test(title+' '+body))continue
+  if(job.term&&!d.agencies.some(x=>[...agencies,'homeland-security-department','labor-department','justice-department','state-department'].includes(x?.slug)))continue
   const item=await record({id:'fr:'+doc,doc,title,date,url,publisher:job.pub,kind,
     ...(validDay(d.effective_on)?{effective:d.effective_on}:{}),
     ...(validDay(d.comments_close_on)?{comments:d.comments_close_on}:{})},body,now)
-  items.push(item)
+  if(!job.term||item.topics.some(id=>job.topics.includes(id)))items.push(item)
  }
  check(recognized>0)
  return {items,empty:!items.length,future}
 }
+const monthIndex = s=>'january february march april may june july august september october november december'.split(' ').indexOf((s||'').toLowerCase())+1
+function calendar(y,m,d){
+ const date=[y,String(m).padStart(2,'0'),String(d).padStart(2,'0')].join('-')
+ return validDay(date)?date:null
+}
 function parseDate(raw){
  const s=raw?.trim()
  if(validDay(s))return {date:s}
+ const usa=s?.match(/^(\d{1,2})\/(\d{1,2})\/(20\d\d)$/)
+ const long=s?.match(/^([a-z]+)\s+(\d{1,2}),\s+(20\d\d)$/i)
+ if(usa||long){
+  const date=usa?calendar(usa[3],usa[1],usa[2]):calendar(long[3],monthIndex(long[1]),long[2])
+  return date?{date}:null
+ }
  if(!s||!/(?:[+-]\d\d:?\d\d|Z|GMT|UTC|EST|EDT)$/i.test(s)||!Number.isFinite(Date.parse(s)))return null
  const cal=s.match(/^(\d{4}-\d\d-\d\d)T/)
  if(cal&&!validDay(cal[1]))return null
@@ -109,36 +126,42 @@ export async function rss(raw,job,now){
  let root,current,depth,channel=false
  xml.on('doctype',()=>{throw new Problem('xml')})
  xml.on('opentag',node=>{
-  const n=node.local
-  if(!stack.length){root=n;check(['rss','feed'].includes(n))}
+  const n=node.local.toLowerCase()
+  if(!stack.length){root=n;if(!['rss','feed','rdf'].includes(n))throw new Problem('rss-root')}
   if(n==='channel'&&stack.length===1)channel=true
-  if((root==='rss'&&n==='item'&&stack.at(-1)==='channel')||(root==='feed'&&n==='entry'&&stack.length===1)){
+  if((root==='rss'&&n==='item'&&stack.at(-1)==='channel')||(root==='rdf'&&n==='item'&&stack.length===1)||(root==='feed'&&n==='entry'&&stack.length===1)){
    current={};depth=stack.length+1
   }
-  if(n==='link'&&current&&stack.length===depth&&node.attributes.href&&(!node.attributes.rel||node.attributes.rel.value==='alternate'))current.link=node.attributes.href.value
+  if(n==='guid'&&current&&node.attributes.isPermaLink?.value==='false')current.noGuid=true
+  if(n==='link'&&current&&stack.length===depth&&node.attributes.href&&(!node.attributes.rel||node.attributes.rel.value==='alternate'))current.href=node.attributes.href.value
   stack.push(n);check(stack.length<45)
  })
  const content=s=>{
   if(!current||stack.length<depth+1)return
   const key=stack[depth]
-  if(['title','link','published','pubDate','description','summary','updated','date'].includes(key))current[key]=(current[key]||'')+s
+  if(['title','link','published','pubdate','description','summary','updated','date','guid','issued','datepublished'].includes(key))current[key]=(current[key]||'')+s
  }
  xml.on('text',content);xml.on('cdata',content)
  xml.on('closetag',()=>{if(current&&stack.length===depth){rows.push(current);current=null}stack.pop()})
  xml.write(raw).close()
- check(root==='feed'||channel)
+ if(root!=='feed'&&!channel)throw new Problem('rss-channel')
+ if(!rows.length)throw new Problem('rss-empty')
+ let badDate=0,badLink=0,badTitle=0
  const items=[]
  let future=false
  for(const r of rows.slice(0,15)){
-  const url=safe(r.link?.trim(),['uscis.gov','www.uscis.gov'],links.uscis),title=plain(r.title)
-  const when=parseDate(r.pubDate||r.published||r.date),updated=parseDate(r.updated)
-  if(!url||!/^\/(?:newsroom|news|humanitarian|laws-and-policy)\/.+\/[^/]+\/?$/.test(new URL(url).pathname)||!title||title.length>550||!when)continue
+  const link=r.href?.trim()||r.link?.trim()||(!r.noGuid&&r.guid?.trim())
+  const url=safe(link,['uscis.gov','www.uscis.gov'],links.uscis),title=plain(r.title)
+  const when=parseDate(r.pubdate||r.published||r.datepublished||r.issued||r.date),updated=parseDate(r.updated)
+  if(!url||!/^\/(?:newsroom|news|humanitarian|laws-and-policy)\/(?!all-news\/?$|rss-feed\/)(?:[\w.-]+\/)*[\w.-]+-[\w.-]+\/?$/i.test(new URL(url).pathname)){badLink++;continue}
+  if(!title||title.length>550){badTitle++;continue}
+  if(!when){badDate++;continue}
   if(!published(when,now)){future=true;continue}
   const slug=new URL(url).pathname.split('/').filter(Boolean).at(-1)
   items.push(await record({id:'uscis:'+slug,title,url,...when,kind:'announcement',publisher:job.pub,
    ...(updated&&published(updated,now)&&updated.date>=when.date?{updated:updated.publishedAt||updated.date}:{})},plain(r.description||r.summary),now))
  }
- check(items.length||future)
+ if(!items.length&&!future)throw new Problem(badDate?'rss-date':badTitle?'rss-title':badLink?'rss-link':'rss-empty')
  return {items,future}
 }
 export function bulletin(raw,job){
@@ -165,6 +188,48 @@ export function bulletin(raw,job){
  }).end('<ul '+raw.slice(start,end+5))
  check(issues.some(x=>x.role==='current')&&issues.length<=2&&new Set(issues.map(x=>x.role)).size===issues.length)
  return {items:[],issues}
+}
+// The DOJ index interleaves dated notices with undated supporting documents.
+// Each paragraph must carry its own date, kind and official document link.
+export async function court(raw,job,now){
+ const begin=raw.indexOf('field_body"')
+ const end=raw.indexOf('node-updated-date',begin)
+ if(begin<0||end<=begin)throw new Problem('court-index')
+ const rows=[]
+ let p=null,anchor=false
+ new Parser({
+  onopentag(n,a){
+   if(n==='p')p={lines:[''],title:'',count:0}
+   if(!p)return
+   if(n==='br'&&!anchor)p.lines.push('')
+   if(n==='a'){anchor=true;p.count++;p.url=safe(a.href,['www.justice.gov'],job.url)}
+  },
+  ontext(t){if(p){if(anchor)p.title+=' '+t;else p.lines[p.lines.length-1]+=t}},
+  onclosetag(n){
+   if(n==='a')anchor=false
+   if(n==='p'&&p){if(rows.length<16)rows.push(p);p=null}
+  }
+ }).end(raw.slice(begin,Math.min(begin+17000,end)))
+ const items=[]
+ let future=false
+ for(const row of rows){
+  const [stamp,kind]=row.lines.map(plain).filter(Boolean)
+  const date=parseDate(stamp?.replace(/^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s+/i,''))?.date
+  const url=row.url,title=plain(row.title)
+  if(!date||!url||row.count!==1||!title||title.length>500||!/^(?:notice|press release|announcement)$/i.test(kind))continue
+  const id=new URL(url).pathname.match(/^\/eoir\/media\/(\d{4,12})\/dl\/?$/)?.[1]
+  if(!id||!['','?inline'].includes(new URL(url).search))continue
+  if(!published({date},now)){future=true;continue}
+  const a=await record({id:'eoir:'+id,title,url,date,kind:'court',publisher:job.pub},'',now)
+  if(!a.topics.includes('court')&&/\bEOIR\b/.test(title)){
+   a.evidence=[{id:'court',points:8,phrase:'EOIR'},...a.evidence.filter(e=>e.id!=='general')]
+   a.topics=a.evidence.map(e=>e.id)
+  }
+  items.push(a)
+  if(items.length>=6)break
+ }
+ if(!items.length&&!future)throw new Problem('court-entries')
+ return {items,future}
 }
 export async function collect(job,prev={},now=Date.now(),request=fetch){
  if(!jobs.includes(job))throw new Problem('source')
@@ -201,7 +266,7 @@ export async function collect(job,prev={},now=Date.now(),request=fetch){
  }
  raw+=decoder.decode()
  try{
-  const parsed=await ({json:federal,xml:rss,html:bulletin})[job.type](raw,job,now)
+  const parsed=await ({json:federal,xml:rss,html:job.key==='eoir'?court:bulletin})[job.type](raw,job,now)
   return {...parsed,...meta,bytes:n,etag:parsed.future?null:res.headers.get('etag'),modified:parsed.future?null:res.headers.get('last-modified')}
  }catch(e){throw new Problem(e instanceof Problem?e.code:'parse',meta)}
 }

@@ -9,4 +9,4 @@ for(const job of jobs){
   process.exitCode=1
  }
 }
-console.log('EOIR announcements and operations are manual links. No production writes.')
+console.log('EOIR court operations are a manual link. No production writes.')

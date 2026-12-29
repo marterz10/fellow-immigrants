@@ -17,32 +17,36 @@ export function merge(old,fresh){
  return [...map.values()].sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id)).slice(0,24)
 }
 export async function rotate(time,env,request=fetch){
- if(slot(time)===5){
+ if(slot(time)===5&&env.AI&&env.DRAFTS==='FREE_ONLY'&&new Date(time).getUTCMinutes()===25&&new Date(time).getUTCHours()%6===0){
   try{await drafts(env,time,jobs.slice(0,3).map(key))}catch{}
   return
  }
- const job=jobs[slot(time)]
+ // Use the existing five-minute trigger. Never start a second job in this slot.
+ const job=jobs[slot(time)===5?5+Math.floor(time/1800000)%4:slot(time)]
  if(!env.FEED||!job)return
  const prev=await env.FEED.get(key(job),'json')||blank()
- if(Date.parse(prev.retryAt)>time||Date.parse(prev.lastAttemptAt)>=time)return
+ if(Date.parse(prev.lastAttemptAt)>=time)return
+ // Retry a former parser failure once on upgrade. Keep HTTP Retry-After intact.
+ const upgraded=job.key==='uscis'&&prev.error==='format'&&prev.http===200
+ if(Date.parse(prev.retryAt)>time&&!upgraded)return
  const at=new Date(time).toISOString()
  let next={...prev,lastAttemptAt:at}
  try{
   const result=await collect(job,prev,time,request)
   if(!result.unchanged)Object.assign(next,{
-   items:merge(prev.items,result.items.map(a=>({...a,initialImport:!prev.items.length}))),issues:result.issues||[],etag:result.etag,modified:result.modified,
+   items:merge(prev.items,result.items.map(a=>({...a,initialImport:!prev.items.length}))).slice(0,job.term?8:job.key==='eoir'?10:24),issues:result.issues||[],etag:result.etag,modified:result.modified,
    returned:result.issues?.length??result.items.length})
   Object.assign(next,{checks:(prev.checks||0)+1,lastSuccessAt:at,http:result.http,failures:0,error:null,retryAt:null})
  }catch(e){
-  const failures=Math.min(7,(prev.failures||0)+1)
+  const failures=upgraded?1:Math.min(7,(prev.failures||0)+1)
   const retry=Math.max(time+Math.min(43200000,1800000*2**(failures-1)),Number.isFinite(e.retry)?Math.min(8640000000000000,e.retry):0)
   Object.assign(next,{error:e instanceof Problem?e.code:'network',http:e.http||null,failures,retryAt:new Date(retry).toISOString()})
  }
  await env.FEED.put(key(job),JSON.stringify(next))
 }
 export function health(job,s,now){
- const stale=!s.lastSuccessAt||now-Date.parse(s.lastSuccessAt)>5400000
- return {source:job.key,publisher:job.pub,status:s.storage?'unavailable':!s.lastAttemptAt?'waiting':
+ const stale=!s.lastSuccessAt||now-Date.parse(s.lastSuccessAt)>(job.minutes?180:90)*60000
+ return {source:job.key,publisher:job.pub,intervalMinutes:job.minutes||30,status:s.storage?'unavailable':!s.lastAttemptAt?'waiting':
   !s.lastSuccessAt?'unavailable':s.error||stale?'delayed':'automatic',
   lastAttemptAt:s.lastAttemptAt||null,lastSuccessAt:s.lastSuccessAt||null,
   latestPublication:s.items[0]?.date||null,issues:s.issues.map(i=>i.month),
@@ -81,7 +85,7 @@ function edit(a){
 export async function payload(env,now=Date.now(),onlyHealth=false){
  const states=await Promise.all(jobs.map(j=>read(env,j)))
  const sources=states.map((s,i)=>health(jobs[i],s,now))
- const data={generatedAt:new Date(now).toISOString(),sources}
+ const data={version:2,generatedAt:new Date(now).toISOString(),sources}
  if(onlyHealth)return data
  const live=states.flatMap(s=>s.items).filter(a=>published(a,now))
   .sort((a,b)=>(b.changedAt||b.firstSeen).localeCompare(a.changedAt||a.firstSeen))
@@ -111,9 +115,11 @@ export default {
   if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(request)
   if(!['/api/feed','/api/health'].includes(url.pathname)||request.method!=='GET')
    return Response.json({error:'Unavailable'},{status:request.method==='GET'?404:405,headers})
-  const cache=globalThis.caches?.default,cacheKey=new Request(url.origin+url.pathname)
+  const cache=globalThis.caches?.default,cacheKey=new Request(url.origin+url.pathname+'?v=2')
   try{const hit=await cache?.match(cacheKey);if(hit)return hit}catch{}
-  const res=Response.json(await payload(env,Date.now(),url.pathname==='/api/health'),{headers})
+  const data=await payload(env,Date.now(),url.pathname==='/api/health')
+  const res=Response.json(data,{headers})
+  if(data.sources.some(s=>s.error==='storage'))return res
   if(cache&&ctx)ctx.waitUntil(cache.put(cacheKey,res.clone()).catch(()=>{}))
   return res
  }

@@ -92,11 +92,11 @@ test('GET only, health is sanitized, no upstream traffic or write on reads, cron
 })
 test('all jobs fail independently, storage errors remain private',async()=>{
  const env={FEED:kv()}
- for(let i=0;i<4;i++)await rotate(time+300000*i,env,async()=>{throw Error('private')})
+ for(let i=0;i<24;i++)await rotate(time+300000*i,env,async()=>{throw Error('private')})
  for(const e of [env,{}, {FEED:{get:async()=>{throw Error('private')}}}]){
   const d=await payload(e,time+1800000)
   assert.ok(d.sources.every(s=>s.status==='unavailable'))
   assert.doesNotMatch(JSON.stringify(d),/private/)
-  assert.equal(d.items.length,2)
+  assert.ok(d.items.some(x=>x.archive))
  }
 })

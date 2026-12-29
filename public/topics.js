@@ -55,8 +55,8 @@ resident|Resident documents|Documentos de residentes||proof of permanent residen
 abandon|Abandonment of residence|Abandono de residencia|I-407|abandonment of lawful permanent resident,abandonment of residence,abandono de residencia|green
 #Work permits|Permisos de trabajo
 work|Work permits|Permisos de trabajo|I-765,EAD|employment authorization,employment authorisation,work permit,work permits,eads,autorizacion de empleo,permiso de trabajo,permisos de trabajo|workrenew extensions
-workrenew|Work permit renewals|Renovación de permisos de trabajo||ead renewal,work permit renewal,renewal of employment authorization,renovar permiso de trabajo|work
-extensions|EAD extensions|Extensiones de permisos de trabajo||ead extension,automatic extension of employment authorization,extension de permisos de trabajo|work
+workrenew|Work permit renewals|Renovación de permisos de trabajo||ead renewal,work permit renewal,renewal of employment authorization,renovar permiso de trabajo,renew their ead|work
+extensions|EAD extensions|Extensiones de permisos de trabajo||ead extension,automatic extensions for certain employment authorization,automatic extension of employment authorization,extension de permisos de trabajo|work
 adjustwork|Adjustment work permits|Permisos por ajuste|c(9)|c09,adjustment based ead|adjust work
 studentwork|Student work permits|Permisos para estudiantes||student employment authorization,student ead|students opt work
 tpswork|TPS work permits|Permisos por TPS||tps ead,tps employment authorization|tps work
@@ -72,11 +72,11 @@ derived|Derived or acquired citizenship|Ciudadanía derivada o adquirida||derive
 replacecert|Replace a certificate|Reemplazar certificados|N-565|replacement naturalization,replacement citizenship|certificates
 denatural|Denaturalization|Revocación de la naturalización||denaturalization,revocation of naturalization,desnaturalizacion
 #Employment and investment|Empleo e inversión
-temporary|Temporary workers|Trabajadores temporales|I-129|petition for a nonimmigrant worker,temporary workers,trabajadores temporales|h1b h2a h2b
+temporary|Temporary workers|Trabajadores temporales|I-129|petition for a nonimmigrant worker,temporary workers,trabajadores temporales|h1b h2a h2b||work visa,visa de trabajo
 petition|Immigrant workers|Trabajadores inmigrantes|I-140|immigrant petition for alien workers,immigrant workers,trabajadores inmigrantes|eb1 eb2 eb3
 perm|Labor certification|Certificación laboral|PERM|labor certification,certificacion laboral|wage
 wage|Prevailing wage|Salario prevaleciente||prevailing wage,salario prevaleciente|perm
-h1b|Specialty occupations|Ocupaciones especializadas|H-1B|specialty occupation,ocupacion especializada|registration h4
+h1b|Specialty occupations|Ocupaciones especializadas|H-1B|specialty occupation,ocupacion especializada|registration h4||work visa,visa de trabajo
 registration|H-1B registration|Registro H-1B||h1b registration,h1b electronic registration,registro h1b|h1b
 h2a|Temporary agricultural workers|Trabajo agrícola temporal|H-2A|temporary agricultural workers|temporary
 h2b|Temporary nonagricultural workers|Trabajo temporal no agrícola|H-2B|temporary nonagricultural workers|temporary
@@ -195,7 +195,8 @@ export function search(query) {
  t.description.some(s=>norm(s).includes(q))?1:0)]).filter(([,n])=>n).sort((a,b)=>b[1]-a[1]).map(([t])=>t)
 }
 export function tag(title,body=''){
- const head=norm(title), rest=norm(body), full=' '+head+' '+rest+' ', hits=new Map()
+ const clean=t=>norm(t.replace(/\bH\.\s*R\.\s*(?=\d)/gi,'house bill '))
+ const head=clean(title), rest=clean(body), full=' '+head+' '+rest+' ', hits=new Map()
  const context=/\b(immigration|immigrant|immigrants|visa|visas|uscis|alien|asylum|refugee|nonimmigrant|naturalization|employment authorization|green card|citizenship|deportation|removal proceedings|homeland security|border patrol|students?)\b/.test(full)
  const add=(id,phrase,points)=>{if((hits.get(id)?.points||0)<points)hits.set(id,{id,phrase,points})}
  for(const [txt,score] of [[head,8],[rest,2]]){
@@ -218,6 +219,8 @@ export function tag(title,body=''){
    }
   }
  }
+ if(hits.has('workrenew')||hits.has('extensions'))add('work','EAD',4)
+ if(hits.has('adjust')||hits.has('renew'))add('green',hits.get('adjust')?.phrase||hits.get('renew').phrase,4)
  if(hits.has('asylumwork')||hits.has('adjustwork')||hits.has('tpswork')||hits.has('dacawork')||hits.has('studentwork'))add('work','EAD',5)
  if(hits.has('clock'))add('asylumwork','EAD clock',5)
  if(hits.has('interview')||hits.has('affirmative')||hits.has('defensive')||hits.has('asylumwork'))add('asylum',hits.get('asylumwork')?.phrase||'asylum',4)
